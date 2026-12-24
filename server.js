@@ -8,7 +8,19 @@ const app = express();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
 
 app.use(express.json({ limit: '50mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+
+// CORS for GitHub Pages calling a self-hosted Express backend
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+const staticDir = path.join(__dirname, 'docs');
+app.use(express.static(staticDir));
+app.use('/public', express.static(path.join(__dirname, 'public')));
 
 // ---- vCard 解析与清洗 ----
 function decodeQuotedPrintable(str, charset = 'utf-8') {
@@ -165,7 +177,10 @@ function sanitizeFilename(name, fallback) {
   return base || fallback;
 }
 
-// ---- API ----
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, mode: 'backend' });
+});
+
 app.post('/api/parse', upload.single('vcf'), (req, res) => {
   try {
     const file = req.file;
@@ -205,7 +220,6 @@ app.post('/api/export', async (req, res) => {
       return res.status(400).json({ error: '没有可导出的联系人数据' });
     }
 
-    // 1. VCF 系列（合并 vCard 2.1 / 3.0 / 4.0）
     if (format === 'vcf-4.0' || format === 'vcf-3.0' || format === 'vcf-2.1') {
       const ver = format === 'vcf-2.1' ? '2.1' : format === 'vcf-4.0' ? '4.0' : '3.0';
       const content = contacts.map((c) => toVCardString(c, ver)).join('\r\n') + '\r\n';
@@ -215,7 +229,6 @@ app.post('/api/export', async (req, res) => {
       return res.send(content);
     }
 
-    // 2. ZIP 系列（分批导入 / 逐条 vCard / 头像提取）
     if (format === 'zip-chunks' || format === 'zip-individual') {
       const zip = new JSZip();
       if (format === 'zip-chunks') {
@@ -256,7 +269,6 @@ app.post('/api/export', async (req, res) => {
       return res.send(buf);
     }
 
-    // 3. 表格系列（XLSX / CSV / TSV）
     if (format === 'xlsx') {
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('Contacts');
@@ -318,7 +330,6 @@ app.post('/api/export', async (req, res) => {
       return res.send('\uFEFF' + lines.join('\r\n'));
     }
 
-    // 4. 结构化数据（JSON / YAML / XML）
     if (format === 'json') {
       const outName = sanitizeFilename(filename, 'contacts');
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -355,7 +366,6 @@ app.post('/api/export', async (req, res) => {
       return res.send(xml);
     }
 
-    // 5. 文档与网页（HTML / MD / TEX / SQL / ICS）
     if (format === 'html') {
       const rows = contacts
         .map(
@@ -437,7 +447,6 @@ app.post('/api/export', async (req, res) => {
       return res.send(content);
     }
 
-    // 6. 纯文本提取与摘要（TXT）
     let txt = '';
     if (format === 'txt-phones') txt = [...new Set(contacts.flatMap((c) => c.tels || []))].join('\n');
     else if (format === 'txt-emails') txt = [...new Set(contacts.flatMap((c) => c.emails || []))].join('\n');
@@ -452,4 +461,4 @@ app.post('/api/export', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`VCF Studio running at http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`VCF Studio running at http://localhost:${PORT} (static: ${staticDir})`));

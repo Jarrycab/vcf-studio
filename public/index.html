@@ -7,6 +7,8 @@
     * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1f2937; }
     .topbar { background: #fff; border-bottom: 1px solid #e5e7eb; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; position: sticky; top: 0; z-index: 10; }
+    .mode-pill { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-weight: 600; }
+    .mode-pill.local { background: #fef3c7; color: #92400e; }
     .stats { margin-left: auto; font-size: 13.5px; color: #374151; }
     button { border: none; border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
     button.primary { background: #2563eb; color: #fff; }
@@ -16,7 +18,10 @@
     input[type="number"], input[type="text"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 13px; }
     input[type="number"] { width: 72px; }
 
-    .workspace { max-width: 1320px; margin: 16px auto; padding: 0 16px; display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+    .mode-bar { max-width: 1320px; margin: 12px auto 0; padding: 0 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12.5px; color: #475569; }
+    .mode-bar input { width: 290px; }
+
+    .workspace { max-width: 1320px; margin: 12px auto 16px; padding: 0 16px; display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
     .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
     .list { max-height: 540px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
@@ -52,7 +57,16 @@
     <label><input type="checkbox" id="stripX" checked /> 清理 X- 字段</label>
     <label>分批大小：<input type="number" id="chunkSize" value="250" min="50" max="1000" /></label>
     <button class="primary" id="parseBtn">导入并解析</button>
+    <span class="mode-pill local" id="modeBadge">模式检测中...</span>
     <div class="stats" id="stats">未导入文件</div>
+  </div>
+
+  <div class="mode-bar">
+    <label>后端 API 基址（可选）：
+      <input type="text" id="apiBaseInput" placeholder="留空自动检测；如 http://localhost:3000" />
+    </label>
+    <button class="ghost" id="detectBtn">重新检测后端</button>
+    <span id="modeHint">GitHub Pages 无后端时自动切换为浏览器本地解析/导出（ZIP/XLSX 需后端 API）。</span>
   </div>
 
   <div class="workspace">
@@ -92,7 +106,7 @@
     <div class="export-head">
       <div>
         <h3 style="margin:0">按文件类型导出</h3>
-        <div style="font-size:12.5px;color:#64748b;margin-top:2px">已合并重复导出项（如各 CRM/邮箱 CSV、各云同步 VCF），支持自定义导出文件名。</div>
+        <div style="font-size:12.5px;color:#64748b;margin-top:2px">已合并重复导出项，支持自定义导出文件名；后端可用时走 API，否则自动走本地导出。</div>
       </div>
       <label style="font-size:13px;">导出文件名（不含后缀）：
         <input type="text" id="exportName" placeholder="留空则按类型默认命名" style="width:220px;" />
@@ -109,14 +123,14 @@
 
       <div class="type-box">
         <div class="type-title">ZIP 打包文件</div>
-        <button class="opt-btn" data-fmt="zip-chunks"><span>分批 VCF 压缩包（防 iOS 静默丢弃）</span><span class="ext-tag">.zip</span></button>
-        <button class="opt-btn" data-fmt="zip-individual"><span>逐条独立 VCF 压缩包</span><span class="ext-tag">.zip</span></button>
-        <button class="opt-btn" data-fmt="zip-photos"><span>头像图片提取压缩包</span><span class="ext-tag">.zip</span></button>
+        <button class="opt-btn" data-fmt="zip-chunks" data-needs-backend="1"><span>分批 VCF 压缩包（防 iOS 静默丢弃）</span><span class="ext-tag">.zip</span></button>
+        <button class="opt-btn" data-fmt="zip-individual" data-needs-backend="1"><span>逐条独立 VCF 压缩包</span><span class="ext-tag">.zip</span></button>
+        <button class="opt-btn" data-fmt="zip-photos" data-needs-backend="1"><span>头像图片提取压缩包</span><span class="ext-tag">.zip</span></button>
       </div>
 
       <div class="type-box">
         <div class="type-title">表格文件</div>
-        <button class="opt-btn" data-fmt="xlsx"><span>Excel 工作簿</span><span class="ext-tag">.xlsx</span></button>
+        <button class="opt-btn" data-fmt="xlsx" data-needs-backend="1"><span>Excel 工作簿</span><span class="ext-tag">.xlsx</span></button>
         <button class="opt-btn" data-fmt="csv-all"><span>完整联系人表格（通用 / 邮箱 / CRM）</span><span class="ext-tag">.csv</span></button>
         <button class="opt-btn" data-fmt="csv-phones"><span>姓名 + 电话提取表</span><span class="ext-tag">.csv</span></button>
         <button class="opt-btn" data-fmt="csv-emails"><span>姓名 + 邮箱提取表</span><span class="ext-tag">.csv</span></button>
@@ -151,11 +165,223 @@
   </div>
 
   <script>
+    const STORAGE_KEY = 'vcf_studio_api_base';
     let contacts = [];
     let selectedIdx = -1;
+    let backendAvailable = false;
+
+    function getApiBase() {
+      const custom = (document.getElementById('apiBaseInput').value || '').trim().replace(/\/+$/, '');
+      if (custom) return custom;
+      if (location.protocol === 'http:' || location.protocol === 'https:') {
+        if (!location.hostname.endsWith('github.io')) return '';
+      }
+      return '';
+    }
+
+    async function detectBackend() {
+      const badge = document.getElementById('modeBadge');
+      const hint = document.getElementById('modeHint');
+      const base = getApiBase();
+      const url = `${base}/api/health`;
+
+      // On GitHub Pages without a custom API base, skip probing relative /api/health to avoid 404 noise
+      if (!base && location.hostname.endsWith('github.io')) {
+        backendAvailable = false;
+        badge.textContent = '前端离线模式（GitHub Pages）';
+        badge.className = 'mode-pill local';
+        hint.textContent = '当前未配置后端 API：VCF/CSV/JSON/TXT/ICS 等可直接导出；ZIP 与 XLSX 需填写本地/自托管后端地址。';
+        return;
+      }
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1800);
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+          backendAvailable = true;
+          badge.textContent = `后端 API 模式（${base || '同源'}）`;
+          badge.className = 'mode-pill';
+          hint.textContent = '已连接后端服务：支持全部格式导出（含分批 ZIP、头像 ZIP、XLSX）。';
+          return;
+        }
+      } catch {}
+
+      backendAvailable = false;
+      badge.textContent = '前端离线模式（自动回退）';
+      badge.className = 'mode-pill local';
+      hint.textContent = '未检测到可用后端，已自动切换为浏览器本地解析与导出。';
+    }
 
     function normPhone(p) {
       return String(p || '').replace(/[^\d]/g, '').replace(/^86(?=\d{11}$)/, '');
+    }
+
+    function decodeQuotedPrintable(str, charset = 'utf-8') {
+      const unfolded = str.replace(/=\r?\n/g, '');
+      const bytes = [];
+      for (let i = 0; i < unfolded.length; i++) {
+        if (unfolded[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+          bytes.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+          i += 2;
+        } else {
+          bytes.push(unfolded.charCodeAt(i));
+        }
+      }
+      try {
+        return new TextDecoder(charset.toLowerCase()).decode(new Uint8Array(bytes));
+      } catch {
+        return new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes));
+      }
+    }
+
+    function parseVCardsClient(rawText, options = { stripPhoto: false, stripX: true }) {
+      const unfolded = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
+      const blocks = unfolded.match(/BEGIN:VCARD[\s\S]*?END:VCARD/gi) || [];
+      return blocks.map((block, index) => {
+        const lines = block.split('\n').filter(Boolean);
+        const contact = { id: index + 1, version: '3.0', fn: '', n: '', org: '', title: '', tels: [], emails: [], adr: '', bday: '', urls: [], note: '', photo: '', warnings: [] };
+        for (const line of lines) {
+          const upper = line.toUpperCase();
+          if (upper === 'BEGIN:VCARD' || upper === 'END:VCARD') continue;
+          const colonIdx = line.indexOf(':');
+          if (colonIdx === -1) continue;
+          const propPart = line.slice(0, colonIdx);
+          let valPart = line.slice(colonIdx + 1);
+          const propName = propPart.split(';')[0].toUpperCase();
+          const isQP = /ENCODING=QUOTED-PRINTABLE/i.test(propPart);
+          const charsetMatch = propPart.match(/CHARSET=([^;]+)/i);
+          if (isQP) valPart = decodeQuotedPrintable(valPart, charsetMatch ? charsetMatch[1] : 'utf-8');
+          if (propName === 'PHOTO') {
+            contact.photo = valPart.trim();
+            if (options.stripPhoto) { contact.photo = ''; continue; }
+          }
+          if (propName.startsWith('X-') && options.stripX) continue;
+          if (propName === 'VERSION') contact.version = valPart.trim();
+          else if (propName === 'FN') contact.fn = valPart.trim();
+          else if (propName === 'N') contact.n = valPart.trim();
+          else if (propName === 'ORG') contact.org = valPart.replace(/;/g, ' ').trim();
+          else if (propName === 'TITLE') contact.title = valPart.trim();
+          else if (propName === 'TEL' && valPart.trim()) contact.tels.push(valPart.trim());
+          else if (propName === 'EMAIL' && valPart.trim()) contact.emails.push(valPart.trim());
+          else if (propName === 'ADR') contact.adr = valPart.replace(/;/g, ' ').trim();
+          else if (propName === 'BDAY') contact.bday = valPart.trim();
+          else if (propName === 'URL' && valPart.trim()) contact.urls.push(valPart.trim());
+          else if (propName === 'NOTE') contact.note = valPart.replace(/\\n/gi, ' ').trim();
+        }
+        if (!contact.fn) {
+          contact.fn = contact.n.replace(/;/g, '').trim() || contact.tels[0] || contact.emails[0] || `未命名_${contact.id}`;
+        }
+        return contact;
+      });
+    }
+
+    function escapeVCard(v) {
+      return String(v || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/;/g, '\\;').replace(/,/g, '\\,');
+    }
+
+    function toVCardString(c, version = '3.0') {
+      const lines = ['BEGIN:VCARD', `VERSION:${version}`, `N:${c.n || `${c.fn};;;;`}`, `FN:${escapeVCard(c.fn)}`];
+      if (c.org) lines.push(`ORG:${escapeVCard(c.org)}`);
+      if (c.title) lines.push(`TITLE:${escapeVCard(c.title)}`);
+      for (const t of (c.tels || [])) if (String(t || '').trim()) lines.push(`TEL;TYPE=CELL:${String(t).trim()}`);
+      for (const e of (c.emails || [])) if (String(e || '').trim()) lines.push(`EMAIL;TYPE=INTERNET:${String(e).trim()}`);
+      if (c.adr) lines.push(`ADR:;;${escapeVCard(c.adr)};;;;`);
+      if (c.bday) lines.push(`BDAY:${String(c.bday).replace(/-/g, '')}`);
+      for (const u of (c.urls || [])) if (String(u || '').trim()) lines.push(`URL:${String(u).trim()}`);
+      if (c.note) lines.push(`NOTE:${escapeVCard(c.note)}`);
+      lines.push('END:VCARD');
+      return lines.join('\r\n');
+    }
+
+    function csvEscape(v) {
+      const s = String(v ?? '');
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }
+
+    function sanitizeFilename(name, fallback) {
+      const base = String(name || '').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_');
+      return base || fallback;
+    }
+
+    function triggerDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function exportClient(format, list, filename) {
+      if (format === 'vcf-3.0' || format === 'vcf-4.0' || format === 'vcf-2.1') {
+        const ver = format === 'vcf-2.1' ? '2.1' : format === 'vcf-4.0' ? '4.0' : '3.0';
+        const out = sanitizeFilename(filename, `contacts_v${ver}`) + '.vcf';
+        return triggerDownload(new Blob([list.map((c) => toVCardString(c, ver)).join('\r\n') + '\r\n'], { type: 'text/vcard;charset=utf-8' }), out);
+      }
+      if (format === 'csv-all' || format === 'csv-phones' || format === 'csv-emails' || format === 'tsv') {
+        const sep = format === 'tsv' ? '\t' : ',';
+        const ext = format === 'tsv' ? 'tsv' : 'csv';
+        let lines = [];
+        if (format === 'csv-phones') {
+          lines = ['Name,Phone'];
+          list.forEach((c) => (c.tels || []).forEach((t) => lines.push(`${csvEscape(c.fn)},${csvEscape(t)}`)));
+        } else if (format === 'csv-emails') {
+          lines = ['Name,Email'];
+          list.forEach((c) => (c.emails || []).forEach((e) => lines.push(`${csvEscape(c.fn)},${csvEscape(e)}`)));
+        } else {
+          lines = [['Name', 'Organization', 'Title', 'Phone', 'Email', 'Address', 'Birthday', 'URL', 'Note'].join(sep)];
+          list.forEach((c) => lines.push([c.fn, c.org, c.title, (c.tels || []).join(' / '), (c.emails || []).join(' / '), c.adr, c.bday, (c.urls || []).join(' / '), c.note].map((v) => sep === ',' ? csvEscape(v) : String(v || '').replace(/\t/g, ' ')).join(sep)));
+        }
+        return triggerDownload(new Blob(['\uFEFF' + lines.join('\r\n')], { type: `text/${ext};charset=utf-8` }), `${sanitizeFilename(filename, `contacts_${format}`)}.${ext}`);
+      }
+      if (format === 'json') return triggerDownload(new Blob([JSON.stringify(list, null, 2)], { type: 'application/json;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.json`);
+      if (format === 'yaml') {
+        const q = (s) => JSON.stringify(String(s || ''));
+        const yaml = list.map((c) => `- name: ${q(c.fn)}\n  org: ${q(c.org)}\n  phones: [${(c.tels || []).map(q).join(', ')}]\n  emails: [${(c.emails || []).map(q).join(', ')}]\n  note: ${q(c.note)}`).join('\n');
+        return triggerDownload(new Blob([yaml + '\n'], { type: 'text/plain;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.yaml`);
+      }
+      if (format === 'xml') {
+        const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<contacts>\n${list.map((c) => `  <contact><name>${esc(c.fn)}</name><org>${esc(c.org)}</org><phones>${esc((c.tels || []).join(', '))}</phones><emails>${esc((c.emails || []).join(', '))}</emails></contact>`).join('\n')}\n</contacts>`;
+        return triggerDownload(new Blob([xml], { type: 'application/xml;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.xml`);
+      }
+      if (format === 'html') {
+        const rows = list.map((c) => `<div style="border:1px solid #ddd;padding:10px;margin:6px;border-radius:4px"><b>${escapeHtml(c.fn)}</b><br/>电话：${escapeHtml((c.tels || []).join(', '))}<br/>邮箱：${escapeHtml((c.emails || []).join(', '))}<br/>单位：${escapeHtml(c.org)}</div>`).join('');
+        return triggerDownload(new Blob([`<!doctype html><meta charset="utf-8"><title>Contacts</title>${rows}`], { type: 'text/html;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.html`);
+      }
+      if (format === 'md') {
+        const rows = list.map((c) => `| ${c.fn} | ${(c.tels || []).join(', ')} | ${(c.emails || []).join(', ')} | ${c.org} |`).join('\n');
+        return triggerDownload(new Blob([`# 通讯录 (${list.length})\n\n| 姓名 | 电话 | 邮箱 | 单位 |\n| --- | --- | --- | --- |\n${rows}\n`], { type: 'text/markdown;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.md`);
+      }
+      if (format === 'ics') {
+        const events = list.filter((c) => c.bday).map((c, i) => {
+          const d = String(c.bday).replace(/\D/g, '').slice(-8);
+          return `BEGIN:VEVENT\r\nUID:bday-${i}@vcfstudio\r\nDTSTART;VALUE=DATE:${d.length === 8 ? d : '2000' + d.slice(-4)}\r\nSUMMARY:${c.fn} 生日\r\nEND:VEVENT`;
+        }).join('\r\n');
+        return triggerDownload(new Blob([`BEGIN:VCALENDAR\r\nVERSION:2.0\r\n${events}\r\nEND:VCALENDAR\r\n`], { type: 'text/calendar;charset=utf-8' }), `${sanitizeFilename(filename, 'birthdays')}.ics`);
+      }
+      if (format === 'ldif') {
+        const content = list.map((c) => ['objectclass: top', 'objectclass: person', 'objectclass: organizationalPerson', 'objectclass: inetOrgPerson', `cn: ${c.fn}`, `displayName: ${c.fn}`, c.emails?.[0] ? `mail: ${c.emails[0]}` : '', c.tels?.[0] ? `mobile: ${c.tels[0]}` : '', c.org ? `o: ${c.org}` : ''].filter(Boolean).join('\n')).join('\n\n') + '\n';
+        return triggerDownload(new Blob([content], { type: 'text/plain;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.ldif`);
+      }
+      if (format === 'tex') {
+        const esc = (s) => String(s || '').replace(/([%$#&_{}])/g, '\\$1');
+        const rows = list.map((c) => `${esc(c.fn)} & ${esc((c.tels || []).join(', '))} & ${esc((c.emails || []).join(', '))} \\\\`).join('\n');
+        return triggerDownload(new Blob([`\begin{tabular}{lll}\n姓名 & 电话 & 邮箱 \\\\ \hline\n${rows}\n\end{tabular}\n`], { type: 'text/plain;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.tex`);
+      }
+      if (format === 'sql') {
+        const q = (s) => `'${String(s || '').replace(/'/g, "''")}'`;
+        const sql = ['CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, name TEXT, org TEXT, phone TEXT, email TEXT);', ...list.map((c, i) => `INSERT INTO contacts (id, name, org, phone, email) VALUES (${i + 1}, ${q(c.fn)}, ${q(c.org)}, ${q((c.tels || []).join(', '))}, ${q((c.emails || []).join(', '))});`)].join('\n');
+        return triggerDownload(new Blob([sql], { type: 'text/plain;charset=utf-8' }), `${sanitizeFilename(filename, 'contacts')}.sql`);
+      }
+      let txt = '';
+      if (format === 'txt-phones') txt = [...new Set(list.flatMap((c) => c.tels || []))].join('\n');
+      else if (format === 'txt-emails') txt = [...new Set(list.flatMap((c) => c.emails || []))].join('\n');
+      else if (format === 'txt-urls') txt = [...new Set(list.flatMap((c) => c.urls || []))].join('\n');
+      else txt = list.map((c) => `${c.fn} | ${(c.tels || []).join(', ')} | ${(c.emails || []).join(', ')} | ${c.org}`).join('\n');
+      return triggerDownload(new Blob([txt], { type: 'text/plain;charset=utf-8' }), `${sanitizeFilename(filename, `contacts_${format}`)}.txt`);
     }
 
     function getDuplicatePhoneSet() {
@@ -175,8 +401,7 @@
     function updateStats() {
       const { dupKeys } = getDuplicatePhoneSet();
       const photoCount = contacts.filter((c) => !!c.photo).length;
-      document.getElementById('stats').innerHTML =
-        `<b>总条数：${contacts.length}</b> | 重复号码：${dupKeys.size} | 含头像：${photoCount}`;
+      document.getElementById('stats').innerHTML = `<b>总条数：${contacts.length}</b> | 重复号码：${dupKeys.size} | 含头像：${photoCount}`;
     }
 
     function escapeHtml(s) {
@@ -299,9 +524,7 @@
           target.tels = [...new Set([...target.tels, ...(c.tels || [])])];
           target.emails = [...new Set([...target.emails, ...(c.emails || [])])];
           target.urls = [...new Set([...target.urls, ...(c.urls || [])])];
-          if (c.note && !target.note.includes(c.note)) {
-            target.note = target.note ? `${target.note} | ${c.note}` : c.note;
-          }
+          if (c.note && !target.note.includes(c.note)) target.note = target.note ? `${target.note} | ${c.note}` : c.note;
           keys.forEach((k) => byPhone.set(k, target));
         }
       }
@@ -316,19 +539,40 @@
     document.getElementById('searchInput').oninput = renderList;
     document.getElementById('onlyDup').onchange = renderList;
 
+    document.getElementById('apiBaseInput').value = localStorage.getItem(STORAGE_KEY) || '';
+    document.getElementById('detectBtn').onclick = () => {
+      localStorage.setItem(STORAGE_KEY, document.getElementById('apiBaseInput').value.trim());
+      detectBackend();
+    };
+
     document.getElementById('parseBtn').addEventListener('click', async () => {
       const vcf = document.getElementById('vcfInput').files[0];
       if (!vcf) return alert('请先选择 .vcf 文件');
-      const fd = new FormData();
-      fd.append('vcf', vcf);
-      fd.append('stripPhoto', document.getElementById('stripPhoto').checked);
-      fd.append('stripX', document.getElementById('stripX').checked);
+      const stripPhoto = document.getElementById('stripPhoto').checked;
+      const stripX = document.getElementById('stripX').checked;
 
-      const res = await fetch('/api/parse', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (data.error) return alert(data.error);
+      if (backendAvailable) {
+        try {
+          const fd = new FormData();
+          fd.append('vcf', vcf);
+          fd.append('stripPhoto', stripPhoto);
+          fd.append('stripX', stripX);
+          const res = await fetch(`${getApiBase()}/api/parse`, { method: 'POST', body: fd });
+          const data = await res.json();
+          if (!res.ok || data.error) throw new Error(data.error || '后端解析失败');
+          contacts = data.contacts || [];
+          selectedIdx = -1;
+          document.getElementById('editorForm').style.display = 'none';
+          renderList();
+          return;
+        } catch {
+          backendAvailable = false;
+          detectBackend();
+        }
+      }
 
-      contacts = data.contacts || [];
+      const rawText = await vcf.text();
+      contacts = parseVCardsClient(rawText, { stripPhoto, stripX });
       selectedIdx = -1;
       document.getElementById('editorForm').style.display = 'none';
       renderList();
@@ -338,25 +582,39 @@
       btn.addEventListener('click', async () => {
         if (!contacts.length) return alert('请先导入并解析 .vcf');
         const format = btn.dataset.fmt;
+        const needsBackend = btn.dataset.needsBackend === '1';
         const chunkSize = Number(document.getElementById('chunkSize').value) || 250;
         const filename = document.getElementById('exportName').value.trim();
-        const res = await fetch('/api/export', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ format, contacts, chunkSize, filename })
-        });
-        const dataOrBlob = res.ok ? await res.blob() : await res.json();
-        if (!res.ok) return alert(dataOrBlob.error || '导出失败');
-        const cd = res.headers.get('Content-Disposition') || '';
-        const match = cd.match(/filename="([^"]+)"/);
-        const url = URL.createObjectURL(dataOrBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = match ? match[1] : `export_${format}`;
-        a.click();
-        URL.revokeObjectURL(url);
+
+        if (backendAvailable) {
+          try {
+            const res = await fetch(`${getApiBase()}/api/export`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ format, contacts, chunkSize, filename })
+            });
+            if (!res.ok) {
+              const errJson = await res.json().catch(() => ({}));
+              throw new Error(errJson.error || '导出失败');
+            }
+            const blob = await res.blob();
+            const cd = res.headers.get('Content-Disposition') || '';
+            const match = cd.match(/filename="([^"]+)"/);
+            triggerDownload(blob, match ? match[1] : `export_${format}`);
+            return;
+          } catch (err) {
+            if (needsBackend) return alert(`${err.message}（当前为前端离线模式，ZIP 与 XLSX 需连接后端 API）`);
+          }
+        }
+
+        if (needsBackend) {
+          return alert('当前为前端离线模式：分批/逐条/头像 ZIP 与 Excel (.xlsx) 需在顶部填写并连接后端 API 基址。');
+        }
+        exportClient(format, contacts, filename);
       });
     });
+
+    detectBackend();
   </script>
 </body>
 </html>
