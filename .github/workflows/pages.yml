@@ -2,7 +2,7 @@ name: Deploy VCF Studio to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "githubpages"]
   workflow_dispatch:
 
 permissions:
