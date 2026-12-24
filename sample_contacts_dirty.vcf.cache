@@ -1,0 +1,11 @@
+﻿VCFINDEX_V1
+C:\Users\zhuba\Desktop\vcf-studio\vcf-studio\sample_contacts_dirty.vcf|1912|2026-12-24T08:38:49.5469074Z
+utf-8
+0|张三|高级工程师 at 星河科技有限公司|0|581|1|1|zhangsan@example.com|星河科技有限公司|高级工程师|
+1|张三（微信备份）|星河科技|581|227|0|1|zs.backup@example.com|星河科技||
+2|李四（=销售）|lisi@example.com|808|353|0|1|lisi@example.com|||
+3|五 王|华南物流|1161|96|0|0||华南物流||
+4|赵六||1257|106|0|0||||
+5|赵六-备用||1363|160|0|0||||
+6|陈七, "测试" / 组长|架构师 at 云端数据|1523|325|0|1|chen7@example.com|云端数据|架构师|
+7|Contact 8||1848|64|0|0||||
