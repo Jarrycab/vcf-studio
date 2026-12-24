@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>VCF 导入、查重整理与按类型导出</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1f2937; }
+    .topbar { background: #fff; border-bottom: 1px solid #e5e7eb; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; position: sticky; top: 0; z-index: 10; }
+    .stats { margin-left: auto; font-size: 13.5px; color: #374151; }
+    button { border: none; border-radius: 6px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
+    button.primary { background: #2563eb; color: #fff; }
+    button.warn { background: #d97706; color: #fff; }
+    button.ghost { background: #f1f5f9; color: #334155; }
+    button.danger { background: #fee2e2; color: #b91c1c; }
+    input[type="number"], input[type="text"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 13px; }
+    input[type="number"] { width: 72px; }
+
+    .workspace { max-width: 1320px; margin: 16px auto; padding: 0 16px; display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .list { max-height: 540px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+    .row { border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; background: #fff; }
+    .row.dup { border-color: #f59e0b; background: #fffbeb; }
+    .row.active { outline: 2px solid #2563eb; }
+    .row-main { flex: 1; min-width: 0; cursor: pointer; }
+    .row-title { font-weight: 600; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .badge { font-size: 11px; background: #fef3c7; color: #92400e; padding: 2px 6px; border-radius: 4px; }
+    .row-sub { font-size: 12.5px; color: #64748b; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row-actions { display: flex; gap: 4px; }
+
+    .editor .field { margin-bottom: 9px; }
+    .editor label { display: block; font-size: 12.5px; color: #475569; margin-bottom: 3px; }
+    .editor input, .editor textarea { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 13px; }
+    .editor textarea { min-height: 64px; resize: vertical; }
+
+    .export-card { max-width: 1320px; margin: 16px auto 32px; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 20px; }
+    .export-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #eef0f3; }
+    .type-grid { display: grid; grid-template-columns: repeat(3, minmax(240px, 1fr)); gap: 16px; }
+    .type-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 14px; background: #fafafa; }
+    .type-title { font-weight: 700; font-size: 14.5px; margin-bottom: 10px; color: #0f172a; }
+    .opt-btn { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; background: #fff; border: 1px solid #e2e8f0; padding: 8px 10px; margin-bottom: 8px; border-radius: 6px; font-size: 13px; color: #334155; }
+    .opt-btn:last-child { margin-bottom: 0; }
+    .opt-btn:hover { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+    .ext-tag { font-size: 11px; color: #64748b; background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <label>导入 VCF：<input type="file" id="vcfInput" accept=".vcf" /></label>
+    <label><input type="checkbox" id="stripPhoto" /> 剥离头像</label>
+    <label><input type="checkbox" id="stripX" checked /> 清理 X- 字段</label>
+    <label>分批大小：<input type="number" id="chunkSize" value="250" min="50" max="1000" /></label>
+    <button class="primary" id="parseBtn">导入并解析</button>
+    <div class="stats" id="stats">未导入文件</div>
+  </div>
+
+  <div class="workspace">
+    <div class="card">
+      <div class="toolbar">
+        <input type="text" id="searchInput" placeholder="搜索姓名 / 电话 / 单位..." style="flex:1;min-width:160px;" />
+        <label><input type="checkbox" id="onlyDup" /> 仅看重复号码</label>
+        <button class="warn" id="mergeDupBtn">一键合并重复号码</button>
+        <button class="ghost" id="addBtn">+ 新增条目</button>
+      </div>
+      <div class="list" id="contactList"></div>
+    </div>
+
+    <div class="card editor">
+      <h3 style="margin-top:0">字段在线编辑</h3>
+      <div style="color:#64748b;font-size:13px">点击左侧条目编辑；多号码/多邮箱/多网址可用 <code>/</code> 或 <code>,</code> 分隔。</div>
+      <div id="editorForm" style="display:none;margin-top:12px;">
+        <div class="field"><label>姓名 (FN)</label><input id="f_fn" /></div>
+        <div class="field"><label>结构化姓名 (N)</label><input id="f_n" /></div>
+        <div class="field"><label>单位 (ORG)</label><input id="f_org" /></div>
+        <div class="field"><label>职位 (TITLE)</label><input id="f_title" /></div>
+        <div class="field"><label>电话 (TEL)</label><input id="f_tels" /></div>
+        <div class="field"><label>邮箱 (EMAIL)</label><input id="f_emails" /></div>
+        <div class="field"><label>地址 (ADR)</label><input id="f_adr" /></div>
+        <div class="field"><label>生日 (BDAY)</label><input id="f_bday" /></div>
+        <div class="field"><label>网址 (URL)</label><input id="f_urls" /></div>
+        <div class="field"><label>备注 (NOTE)</label><textarea id="f_note"></textarea></div>
+        <div style="display:flex;gap:8px;">
+          <button class="primary" id="saveEditBtn">保存修改</button>
+          <button class="danger" id="deleteEditBtn">删除此条目</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="export-card">
+    <div class="export-head">
+      <div>
+        <h3 style="margin:0">按文件类型导出</h3>
+        <div style="font-size:12.5px;color:#64748b;margin-top:2px">已合并重复导出项（如各 CRM/邮箱 CSV、各云同步 VCF），支持自定义导出文件名。</div>
+      </div>
+      <label style="font-size:13px;">导出文件名（不含后缀）：
+        <input type="text" id="exportName" placeholder="留空则按类型默认命名" style="width:220px;" />
+      </label>
+    </div>
+
+    <div class="type-grid">
+      <div class="type-box">
+        <div class="type-title">VCF 通讯录文件</div>
+        <button class="opt-btn" data-fmt="vcf-3.0"><span>vCard 3.0（iOS / iCloud / 通用推荐）</span><span class="ext-tag">.vcf</span></button>
+        <button class="opt-btn" data-fmt="vcf-4.0"><span>vCard 4.0（Nextcloud / ownCloud）</span><span class="ext-tag">.vcf</span></button>
+        <button class="opt-btn" data-fmt="vcf-2.1"><span>vCard 2.1（旧设备 / SIM 兼容）</span><span class="ext-tag">.vcf</span></button>
+      </div>
+
+      <div class="type-box">
+        <div class="type-title">ZIP 打包文件</div>
+        <button class="opt-btn" data-fmt="zip-chunks"><span>分批 VCF 压缩包（防 iOS 静默丢弃）</span><span class="ext-tag">.zip</span></button>
+        <button class="opt-btn" data-fmt="zip-individual"><span>逐条独立 VCF 压缩包</span><span class="ext-tag">.zip</span></button>
+        <button class="opt-btn" data-fmt="zip-photos"><span>头像图片提取压缩包</span><span class="ext-tag">.zip</span></button>
+      </div>
+
+      <div class="type-box">
+        <div class="type-title">表格文件</div>
+        <button class="opt-btn" data-fmt="xlsx"><span>Excel 工作簿</span><span class="ext-tag">.xlsx</span></button>
+        <button class="opt-btn" data-fmt="csv-all"><span>完整联系人表格（通用 / 邮箱 / CRM）</span><span class="ext-tag">.csv</span></button>
+        <button class="opt-btn" data-fmt="csv-phones"><span>姓名 + 电话提取表</span><span class="ext-tag">.csv</span></button>
+        <button class="opt-btn" data-fmt="csv-emails"><span>姓名 + 邮箱提取表</span><span class="ext-tag">.csv</span></button>
+        <button class="opt-btn" data-fmt="tsv"><span>制表符分隔表</span><span class="ext-tag">.tsv</span></button>
+      </div>
+
+      <div class="type-box">
+        <div class="type-title">结构化数据文件</div>
+        <button class="opt-btn" data-fmt="json"><span>JSON 联系人数组</span><span class="ext-tag">.json</span></button>
+        <button class="opt-btn" data-fmt="yaml"><span>YAML 清单</span><span class="ext-tag">.yaml</span></button>
+        <button class="opt-btn" data-fmt="xml"><span>XML 文档</span><span class="ext-tag">.xml</span></button>
+      </div>
+
+      <div class="type-box">
+        <div class="type-title">文档 / 日历 / 目录文件</div>
+        <button class="opt-btn" data-fmt="html"><span>HTML 通讯录卡片页</span><span class="ext-tag">.html</span></button>
+        <button class="opt-btn" data-fmt="md"><span>Markdown 表格</span><span class="ext-tag">.md</span></button>
+        <button class="opt-btn" data-fmt="ics"><span>生日提醒日历</span><span class="ext-tag">.ics</span></button>
+        <button class="opt-btn" data-fmt="ldif"><span>Thunderbird 目录格式</span><span class="ext-tag">.ldif</span></button>
+        <button class="opt-btn" data-fmt="tex"><span>LaTeX 表格</span><span class="ext-tag">.tex</span></button>
+        <button class="opt-btn" data-fmt="sql"><span>SQL 建表与插入脚本</span><span class="ext-tag">.sql</span></button>
+      </div>
+
+      <div class="type-box">
+        <div class="type-title">纯文本提取文件</div>
+        <button class="opt-btn" data-fmt="txt-phones"><span>去重电话列表</span><span class="ext-tag">.txt</span></button>
+        <button class="opt-btn" data-fmt="txt-emails"><span>去重邮箱列表</span><span class="ext-tag">.txt</span></button>
+        <button class="opt-btn" data-fmt="txt-urls"><span>去重网址列表</span><span class="ext-tag">.txt</span></button>
+        <button class="opt-btn" data-fmt="txt-summary"><span>联系人摘要文本</span><span class="ext-tag">.txt</span></button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let contacts = [];
+    let selectedIdx = -1;
+
+    function normPhone(p) {
+      return String(p || '').replace(/[^\d]/g, '').replace(/^86(?=\d{11}$)/, '');
+    }
+
+    function getDuplicatePhoneSet() {
+      const counts = new Map();
+      contacts.forEach((c) => {
+        const seen = new Set((c.tels || []).map(normPhone).filter(Boolean));
+        seen.forEach((k) => counts.set(k, (counts.get(k) || 0) + 1));
+      });
+      const dupKeys = new Set([...counts.entries()].filter(([, v]) => v > 1).map(([k]) => k));
+      const dupIndices = new Set();
+      contacts.forEach((c, idx) => {
+        if ((c.tels || []).some((t) => dupKeys.has(normPhone(t)))) dupIndices.add(idx);
+      });
+      return { dupKeys, dupIndices };
+    }
+
+    function updateStats() {
+      const { dupKeys } = getDuplicatePhoneSet();
+      const photoCount = contacts.filter((c) => !!c.photo).length;
+      document.getElementById('stats').innerHTML =
+        `<b>总条数：${contacts.length}</b> | 重复号码：${dupKeys.size} | 含头像：${photoCount}`;
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function renderList() {
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      const onlyDup = document.getElementById('onlyDup').checked;
+      const { dupIndices } = getDuplicatePhoneSet();
+      const box = document.getElementById('contactList');
+      box.innerHTML = '';
+
+      contacts.forEach((c, idx) => {
+        const isDup = dupIndices.has(idx);
+        if (onlyDup && !isDup) return;
+        const hay = `${c.fn} ${c.org} ${(c.tels || []).join(' ')} ${(c.emails || []).join(' ')}`.toLowerCase();
+        if (q && !hay.includes(q)) return;
+
+        const row = document.createElement('div');
+        row.className = `row ${isDup ? 'dup' : ''} ${idx === selectedIdx ? 'active' : ''}`;
+        row.innerHTML = `
+          <div class="row-main">
+            <div class="row-title">
+              <span>${idx + 1}. ${escapeHtml(c.fn || '未命名')}</span>
+              ${isDup ? '<span class="badge">重复号码</span>' : ''}
+            </div>
+            <div class="row-sub">${escapeHtml((c.tels || []).join(' / ') || '无号码')} · ${escapeHtml(c.org || '')}</div>
+          </div>
+          <div class="row-actions">
+            <button class="ghost" onclick="moveItem(${idx}, -1)" title="上移">↑</button>
+            <button class="ghost" onclick="moveItem(${idx}, 1)" title="下移">↓</button>
+          </div>
+        `;
+        row.querySelector('.row-main').onclick = () => selectItem(idx);
+        box.appendChild(row);
+      });
+      updateStats();
+    }
+
+    function selectItem(idx) {
+      selectedIdx = idx;
+      const c = contacts[idx];
+      if (!c) return;
+      document.getElementById('editorForm').style.display = 'block';
+      document.getElementById('f_fn').value = c.fn || '';
+      document.getElementById('f_n').value = c.n || '';
+      document.getElementById('f_org').value = c.org || '';
+      document.getElementById('f_title').value = c.title || '';
+      document.getElementById('f_tels').value = (c.tels || []).join(' / ');
+      document.getElementById('f_emails').value = (c.emails || []).join(' / ');
+      document.getElementById('f_adr').value = c.adr || '';
+      document.getElementById('f_bday').value = c.bday || '';
+      document.getElementById('f_urls').value = (c.urls || []).join(' / ');
+      document.getElementById('f_note').value = c.note || '';
+      renderList();
+    }
+
+    window.moveItem = (idx, delta) => {
+      const target = idx + delta;
+      if (target < 0 || target >= contacts.length) return;
+      const tmp = contacts[idx];
+      contacts[idx] = contacts[target];
+      contacts[target] = tmp;
+      if (selectedIdx === idx) selectedIdx = target;
+      else if (selectedIdx === target) selectedIdx = idx;
+      renderList();
+    };
+
+    document.getElementById('saveEditBtn').onclick = () => {
+      if (selectedIdx < 0 || !contacts[selectedIdx]) return;
+      const splitMulti = (id) => document.getElementById(id).value.split(/[\/,;]+/).map((s) => s.trim()).filter(Boolean);
+      contacts[selectedIdx] = {
+        ...contacts[selectedIdx],
+        fn: document.getElementById('f_fn').value.trim(),
+        n: document.getElementById('f_n').value.trim(),
+        org: document.getElementById('f_org').value.trim(),
+        title: document.getElementById('f_title').value.trim(),
+        tels: splitMulti('f_tels'),
+        emails: splitMulti('f_emails'),
+        adr: document.getElementById('f_adr').value.trim(),
+        bday: document.getElementById('f_bday').value.trim(),
+        urls: splitMulti('f_urls'),
+        note: document.getElementById('f_note').value.trim()
+      };
+      renderList();
+      alert('已保存当前条目修改');
+    };
+
+    document.getElementById('deleteEditBtn').onclick = () => {
+      if (selectedIdx < 0) return;
+      contacts.splice(selectedIdx, 1);
+      selectedIdx = -1;
+      document.getElementById('editorForm').style.display = 'none';
+      renderList();
+    };
+
+    document.getElementById('addBtn').onclick = () => {
+      contacts.unshift({ id: Date.now(), fn: '新联系人', n: '', org: '', title: '', tels: [], emails: [], adr: '', bday: '', urls: [], note: '', photo: '' });
+      selectItem(0);
+    };
+
+    document.getElementById('mergeDupBtn').onclick = () => {
+      if (!contacts.length) return;
+      const byPhone = new Map();
+      const result = [];
+      for (const c of contacts) {
+        const keys = (c.tels || []).map(normPhone).filter(Boolean);
+        const hitKey = keys.find((k) => byPhone.has(k));
+        if (!hitKey) {
+          const item = { ...c, tels: [...(c.tels || [])], emails: [...(c.emails || [])], urls: [...(c.urls || [])] };
+          result.push(item);
+          keys.forEach((k) => byPhone.set(k, item));
+        } else {
+          const target = byPhone.get(hitKey);
+          if (!target.org && c.org) target.org = c.org;
+          if (!target.title && c.title) target.title = c.title;
+          if (!target.adr && c.adr) target.adr = c.adr;
+          if (!target.bday && c.bday) target.bday = c.bday;
+          target.tels = [...new Set([...target.tels, ...(c.tels || [])])];
+          target.emails = [...new Set([...target.emails, ...(c.emails || [])])];
+          target.urls = [...new Set([...target.urls, ...(c.urls || [])])];
+          if (c.note && !target.note.includes(c.note)) {
+            target.note = target.note ? `${target.note} | ${c.note}` : c.note;
+          }
+          keys.forEach((k) => byPhone.set(k, target));
+        }
+      }
+      const before = contacts.length;
+      contacts = result;
+      selectedIdx = -1;
+      document.getElementById('editorForm').style.display = 'none';
+      renderList();
+      alert(`合并完成：${before} 条 → ${contacts.length} 条`);
+    };
+
+    document.getElementById('searchInput').oninput = renderList;
+    document.getElementById('onlyDup').onchange = renderList;
+
+    document.getElementById('parseBtn').addEventListener('click', async () => {
+      const vcf = document.getElementById('vcfInput').files[0];
+      if (!vcf) return alert('请先选择 .vcf 文件');
+      const fd = new FormData();
+      fd.append('vcf', vcf);
+      fd.append('stripPhoto', document.getElementById('stripPhoto').checked);
+      fd.append('stripX', document.getElementById('stripX').checked);
+
+      const res = await fetch('/api/parse', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.error) return alert(data.error);
+
+      contacts = data.contacts || [];
+      selectedIdx = -1;
+      document.getElementById('editorForm').style.display = 'none';
+      renderList();
+    });
+
+    document.querySelectorAll('.opt-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!contacts.length) return alert('请先导入并解析 .vcf');
+        const format = btn.dataset.fmt;
+        const chunkSize = Number(document.getElementById('chunkSize').value) || 250;
+        const filename = document.getElementById('exportName').value.trim();
+        const res = await fetch('/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format, contacts, chunkSize, filename })
+        });
+        const dataOrBlob = res.ok ? await res.blob() : await res.json();
+        if (!res.ok) return alert(dataOrBlob.error || '导出失败');
+        const cd = res.headers.get('Content-Disposition') || '';
+        const match = cd.match(/filename="([^"]+)"/);
+        const url = URL.createObjectURL(dataOrBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = match ? match[1] : `export_${format}`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    });
+  </script>
+</body>
+</html>

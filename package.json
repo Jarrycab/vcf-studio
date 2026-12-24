@@ -1,0 +1,14 @@
+{
+  "name": "vcf-studio",
+  "version": "1.2.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "jszip": "^3.10.1",
+    "multer": "^1.4.5-lts.1"
+  }
+}
